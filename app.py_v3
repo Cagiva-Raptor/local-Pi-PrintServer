@@ -1,0 +1,243 @@
+import os
+import datetime
+import socket
+import subprocess
+from flask import Flask, request, jsonify, render_template_string
+from pypdf import PdfReader
+
+app = Flask(__name__)
+UPLOAD_FOLDER = '/tmp'
+LOG_FILE = '/home/pi/PrintApp/print_history.log'
+
+# Zorg dat de map voor de logs bestaat
+os.makedirs(os.path.dirname(LOG_FILE), exist_ok=True)
+
+HTML_PAGE = """
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Raspberry Pi Xerox Print Server</title>
+    <style>
+        body { font-family: Arial, sans-serif; padding: 20px; background-color: #f4f4f9; }
+        .container { max-width: 600px; margin: auto; padding: 20px; border: 1px solid #ccc; border-radius: 8px; background: white; box-shadow: 0 2px 5px rgba(0,0,0,0.1); }
+        input[type="file"] { display: none; }
+        
+        .file-upload-btn {
+            display: block;
+            text-align: center;
+            background-color: #a0c4ff;
+            color: white;
+            padding: 12px 20px;
+            border-radius: 5px;
+            cursor: pointer;
+            font-size: 16px;
+            font-weight: bold;
+            margin-bottom: 5px;
+            transition: background-color 0.3s ease;
+        }
+        .file-upload-btn:hover { background-color: #7fa9ff; }
+        .file-upload-btn.has-file { background-color: #e2e8f0; color: #4a5568; border: 1px solid #cbd5e1; }
+        .info-text { font-size: 13px; color: #555; font-style: italic; margin-top: 0; margin-bottom: 20px; }
+        
+        .btn { 
+            color: white; padding: 12px 20px; border: none; border-radius: 5px; 
+            cursor: pointer; font-size: 16px; width: 100%; font-weight: bold; 
+            transition: background-color 0.3s ease; margin-bottom: 10px;
+        }
+        .print-btn { background-color: #28a745; }
+        .print-btn:hover { background-color: #218838; }
+        .print-btn:disabled { background-color: #cccccc; cursor: not-allowed; }
+        
+        .log-btn { background-color: #4b5563; }
+        .log-btn:hover { background-color: #374151; }
+        
+        #status { margin-top: 15px; padding: 15px; border: 1px solid #ccc; border-radius: 5px; min-height: 20px; background-color: #fafafa; font-weight: bold; }
+        #logArea { margin-top: 15px; padding: 10px; background: #1e1e1e; color: #00ff00; font-family: monospace; font-size: 11px; border-radius: 5px; max-height: 200px; overflow-y: auto; display: none; white-space: pre-wrap; text-align: left; }
+    </style>
+</head>
+<body>
+
+    <div class="container">
+        <h1>Xerox Print Server</h1>
+        <p>Selecteer een document om direct af te drukken.</p>
+        <p class="info-text">Actieve CUPS printer: <strong>{{ default_printer }}</strong></p>
+
+        <label for="fileInput" id="uploadLabel" class="file-upload-btn">Bestand kiezen</label>
+        <input type="file" id="fileInput" accept=".pdf, .txt, .jpg, .jpeg, .png, .gif">
+        <p class="info-text">Toegestane bestandstypes: .pdf, .txt, .jpg, .jpeg, .png, .gif</p>
+        
+        <button id="printButton" class="btn print-btn" onclick="handlePrint()" disabled>Nu Afdrukken via Pi</button>
+        <button class="btn log-btn" onclick="toggleLogs()">Toon / Verberg Print Log</button>
+        
+        <div id="status">Wachtend op bestand...</div>
+        <div id="logArea">Logs worden geladen...</div>
+    </div>
+
+    <script>
+        const fileInput = document.getElementById('fileInput');
+        const printButton = document.getElementById('printButton');
+        const uploadLabel = document.getElementById('uploadLabel');
+        const statusDiv = document.getElementById('status');
+        const logArea = document.getElementById('logArea');
+        let uploadedFile = null;
+
+        const allowedExtensions = ['pdf', 'txt', 'jpg', 'jpeg', 'png', 'gif'];
+
+        fileInput.addEventListener('change', function(event) {
+            if (event.target.files.length > 0) {
+                const file = event.target.files[0]; 
+                const extension = file.name.split('.').pop().toLowerCase();
+                
+                if (allowedExtensions.includes(extension)) {
+                    uploadedFile = file;
+                    statusDiv.innerHTML = "✅ Geselecteerd: " + file.name;
+                    printButton.disabled = false;
+                    uploadLabel.classList.add('has-file');
+                    uploadLabel.innerHTML = "Ander bestand kiezen";
+                } else {
+                    statusDiv.innerHTML = "❌ Ongeldig bestandstype. Kies een PDF, TXT of afbeelding.";
+                    resetForm();
+                }
+            } else {
+                statusDiv.innerHTML = 'Wachtend op bestand...';
+                resetForm();
+            }
+        });
+
+        function resetForm() {
+            printButton.disabled = true;
+            fileInput.value = ''; 
+            uploadedFile = null;
+            uploadLabel.classList.remove('has-file');
+            uploadLabel.innerHTML = "Bestand kiezen";
+        }
+
+        function handlePrint() {
+            if (!uploadedFile) return;
+            printButton.disabled = true;
+            statusDiv.innerHTML = "⏳ Bestand wordt verstuurd naar Raspberry Pi...";
+
+            const formData = new FormData();
+            formData.append('file', uploadedFile);
+
+            fetch('/upload', { method: 'POST', body: formData })
+            .then(response => response.json())
+            .then(data => {
+                if (data.success) {
+                    statusDiv.innerHTML = "🎉 " + data.message;
+                } else {
+                    statusDiv.innerHTML = "❌ Fout: " + data.message;
+                }
+                resetForm();
+                if (logArea.style.display === "block") loadLogs();
+            })
+            .catch(error => {
+                statusDiv.innerHTML = "❌ Netwerkfout bij verbinden met Pi.";
+                printButton.disabled = false;
+            });
+        }
+
+        function toggleLogs() {
+            if (logArea.style.display === "block") {
+                logArea.style.display = "none";
+            } else {
+                logArea.style.display = "block";
+                loadLogs();
+            }
+        }
+
+        function loadLogs() {
+            fetch('/logs')
+            .then(response => response.text())
+            .then(text => { logArea.textContent = text; logArea.scrollTop = logArea.scrollHeight; });
+        }
+    </script>
+</body>
+</html>
+"""
+
+def write_print_log(client_ip, filename, size_bytes, pages, status):
+    """Schrijft alle gegevens gestructureerd weg naar het logbestand"""
+    timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    size_kb = round(size_bytes / 1024, 2)
+    
+    # Probeer de netwerknaam van het apparaat te achterhalen via het IP
+    try:
+        device_name = socket.gethostbyaddr(client_ip)[0]
+    except Exception:
+        device_name = "Onbekend toestel"
+        
+    log_line = f"[{timestamp}] IP: {client_ip} ({device_name}) | File: {filename} ({size_kb} KB) | Pagina's: {pages} | Status: {status}\n"
+    
+    with open(LOG_FILE, "a") as f:
+        f.write(log_line)
+
+def get_default_printer():
+    try:
+        result = subprocess.run(['lpstat', '-d'], capture_output=True, text=True, check=True)
+        output = result.stdout.strip()
+        return output.split(":")[-1].strip() if ":" in output else "Geen standaardprinter gevonden"
+    except Exception:
+        return "Xerox (Standaard via CUPS)"
+
+@app.route('/')
+def index():
+    return render_template_string(HTML_PAGE, default_printer=get_default_printer())
+
+@app.route('/logs')
+def get_logs():
+    """Geeft de inhoud van het logbestand terug aan de browser"""
+    if os.path.exists(LOG_FILE):
+        with open(LOG_FILE, "r") as f:
+            lines = f.readlines()
+            return "".join(lines[-30:])  # Toon de laatste 30 printopdrachten
+    return "Nog geen logs aanwezig."
+
+@app.route('/upload', methods=['POST'])
+def upload_file():
+    if 'file' not in request.files:
+        return jsonify(success=False, message="Geen bestand ontvangen.")
+    
+    file = request.files['file']
+    if file.filename == '':
+        return jsonify(success=False, message="Geen bestand geselecteerd.")
+
+    if file:
+        filepath = os.path.join(UPLOAD_FOLDER, file.filename)
+        file.save(filepath)
+        
+        # Verkrijg bestandsgrootte en IP van de cliënt
+        file_size = os.path.getsize(filepath)
+        client_ip = request.remote_addr
+        
+        # Pagina's tellen
+        pages = 1
+        if file.filename.lower().endswith('.pdf'):
+            try:
+                reader = PdfReader(filepath)
+                pages = len(reader.pages)
+            except Exception:
+                pages = "Onbekend (PDF Leesfout)"
+
+        try:
+            # Voer de print uit
+            result = subprocess.run(['lp', filepath], capture_output=True, text=True, check=True)
+            cups_id = result.stdout.strip()
+            
+            # Log succes
+            write_print_log(client_ip, file.filename, file_size, pages, f"Succes (CUPS ID: {cups_id})")
+            os.remove(filepath)
+            return jsonify(success=True, message=f"Succesvol afgedrukt! (Pagina's: {pages})")
+        
+        except subprocess.CalledProcessError as e:
+            # Log fout
+            write_print_log(client_ip, file.filename, file_size, pages, f"FOUT: {e.stderr.strip()}")
+            if os.path.exists(filepath):
+                os.remove(filepath)
+            return jsonify(success=False, message=f"CUPS Fout: {e.stderr}")
+
+if __name__ == '__main__':
+    app.run(host='0.0.0.0', port=5000, debug=False)
+

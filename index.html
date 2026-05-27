@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>RPi Local Print Server</title>
+    <style>
+        body { font-family: Arial, sans-serif; padding: 20px; background-color: #f4f4f9; }
+        .container { max-width: 600px; margin: auto; padding: 20px; border: 1px solid #ccc; border-radius: 8px; background: white; box-shadow: 0 2px 5px rgba(0,0,0,0.1); }
+        input[type="file"] { margin-bottom: 20px; display: block; width: 100%; }
+        button { 
+            background-color: #28a745; 
+            color: white; 
+            padding: 12px 20px; 
+            border: none; 
+            border-radius: 5px; 
+            cursor: pointer; 
+            font-size: 16px;
+            width: 100%;
+        }
+        button:hover { background-color: #218838; }
+        button:disabled { background-color: #cccccc; cursor: not-allowed; }
+        #status { margin-top: 20px; padding: 15px; border: 1px solid #ccc; border-radius: 5px; min-height: 20px; background-color: #fafafa; font-weight: bold; }
+    </style>
+</head>
+<body>
+
+    <div class="container">
+        <h1>Local Print Server</h1>
+        <p>Selecteer een document om direct via de USB-printer af te drukken.</p>
+
+        <input type="file" id="fileInput" accept=".pdf, .txt, .jpg, .png">
+        <button id="printButton" onclick="handlePrint()" disabled>Nu Afdrukken via Pi</button>
+        <div id="status">Wachtend op bestand...</div>
+    </div>
+
+    <script>
+        const fileInput = document.getElementById('fileInput');
+        const printButton = document.getElementById('printButton');
+        const statusDiv = document.getElementById('status');
+        let uploadedFile = null;
+
+        fileInput.addEventListener('change', function(event) {
+            uploadedFile = event.target.files[0];
+            if (uploadedFile) {
+                statusDiv.innerHTML = `✅ Geselecteerd: ${uploadedFile.name}`;
+                printButton.disabled = false;
+            } else {
+                statusDiv.innerHTML = 'Wachtend op bestand...';
+                printButton.disabled = true;
+            }
+        });
+
+        function handlePrint() {
+            if (!uploadedFile) return;
+
+            printButton.disabled = true;
+            statusDiv.innerHTML = "⏳ Bestand wordt verstuurd naar Raspberry Pi...";
+
+            // Maak een FormData object om het bestand te verzenden
+            const formData = new FormData();
+            formData.append('file', uploadedFile);
+
+            // Stuur het bestand via een POST-verzoek naar de Python backend
+            fetch('/upload', {
+                method: 'POST',
+                body: formData
+            })
+            .then(response => response.json())
+            .then(data => {
+                if (data.success) {
+                    statusDiv.innerHTML = `🎉 ${data.message}`;
+                } else {
+                    statusDiv.innerHTML = `❌ Fout: ${data.message}`;
+                }
+                printButton.disabled = false;
+            })
+            .catch(error => {
+                statusDiv.innerHTML = "❌ Netwerkfout bij verbinden met Pi.";
+                printButton.disabled = false;
+            });
+        }
+    </script>
+</body>
+</html>
+

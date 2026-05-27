@@ -1,0 +1,166 @@
+import os
+import subprocess
+from flask import Flask, request, jsonify, render_template_string
+
+app = Flask(__name__)
+UPLOAD_FOLDER = '/tmp'
+
+# HTML sjabloon met dynamische printernaam en aangescherpte restricties
+HTML_PAGE = """
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Raspberry Pi Xerox Print Server</title>
+    <style>
+        body { font-family: Arial, sans-serif; padding: 20px; background-color: #f4f4f9; }
+        .container { max-width: 600px; margin: auto; padding: 20px; border: 1px solid #ccc; border-radius: 8px; background: white; box-shadow: 0 2px 5px rgba(0,0,0,0.1); }
+        input[type="file"] { margin-bottom: 5px; display: block; width: 100%; }
+        .info-text { font-size: 13px; color: #555; font-style: italic; margin-top: 0; margin-bottom: 20px; }
+        button { 
+            background-color: #28a745; 
+            color: white; 
+            padding: 12px 20px; 
+            border: none; 
+            border-radius: 5px; 
+            cursor: pointer; 
+            font-size: 16px;
+            width: 100%;
+        }
+        button:hover { background-color: #218838; }
+        button:disabled { background-color: #cccccc; cursor: not-allowed; }
+        #status { margin-top: 20px; padding: 15px; border: 1px solid #ccc; border-radius: 5px; min-height: 20px; background-color: #fafafa; font-weight: bold; }
+    </style>
+</head>
+<body>
+
+    <div class="container">
+        <h1>Xerox Print Server</h1>
+        <p>Selecteer een document om direct af te drukken.</p>
+        <p class="info-text">De opdrachten worden verwerkt door de actieve standaard CUPS printer: <strong>{{ default_printer }}</strong></p>
+
+        <!-- Accept filter beperkt de bestandskeuze in de browser tot alleen veilige formaten -->
+        <input type="file" id="fileInput" accept=".pdf, .txt, .jpg, .jpeg, .png, .gif">
+        <p class="info-text">Toegestane bestandstypes: .pdf, .txt, .jpg, .jpeg, .png, .gif</p>
+        
+        <button id="printButton" onclick="handlePrint()" disabled>Nu Afdrukken via Pi</button>
+        <div id="status">Wachtend op bestand...</div>
+    </div>
+
+    <script>
+        const fileInput = document.getElementById('fileInput');
+        const printButton = document.getElementById('printButton');
+        const statusDiv = document.getElementById('status');
+        let uploadedFile = null;
+
+        // Extra controle op bestandsextensie bij selecteren
+        const allowedExtensions = ['pdf', 'txt', 'jpg', 'jpeg', 'png', 'gif'];
+
+        fileInput.addEventListener('change', function(event) {
+            if (event.target.files.length > 0) {
+                const file = event.target.files[0];
+                const extension = file.name.split('.').pop().toLowerCase();
+                
+                if (allowedExtensions.includes(extension)) {
+                    uploadedFile = file;
+                    statusDiv.innerHTML = `✅ Geselecteerd: \${file.name}`;
+                    printButton.disabled = false;
+                } else {
+                    statusDiv.innerHTML = `❌ Ongeldig bestandstype. Kies een PDF, TXT of afbeelding.`;
+                    printButton.disabled = true;
+                    fileInput.value = ''; // Reset de input
+                    uploadedFile = null;
+                }
+            } else {
+                statusDiv.innerHTML = 'Wachtend op bestand...';
+                printButton.disabled = true;
+                uploadedFile = null;
+            }
+        });
+
+        function handlePrint() {
+            if (!uploadedFile) return;
+
+            printButton.disabled = true;
+            statusDiv.innerHTML = "⏳ Bestand wordt verstuurd naar Raspberry Pi...";
+
+            const formData = new FormData();
+            formData.append('file', uploadedFile);
+
+            fetch('/upload', {
+                method: 'POST',
+                body: formData
+            })
+            .then(response => response.json())
+            .then(data => {
+                if (data.success) {
+                    statusDiv.innerHTML = `🎉 \${data.message}`;
+                } else {
+                    statusDiv.innerHTML = `❌ Fout: \${data.message}`;
+                }
+                printButton.disabled = false;
+                fileInput.value = ''; // Reset invoerveld na poging
+                uploadedFile = null;
+                printButton.disabled = true;
+            })
+            .catch(error => {
+                statusDiv.innerHTML = "❌ Netwerkfout bij verbinden met Pi.";
+                printButton.disabled = false;
+            });
+        }
+    </script>
+</body>
+</html>
+"""
+
+def get_default_printer():
+    """Haalt de naam van de standaardprinter dynamisch op uit het CUPS-systeem"""
+    try:
+        # Voert 'lpstat -d' uit, wat een output geeft zoals: 'system default destination: Xerox_Phaser_3020'
+        result = subprocess.run(['lpstat', '-d'], capture_output=True, text=True, check=True)
+        output = result.stdout.strip()
+        if ":" in output:
+            return output.split(":")[-1].strip()
+        return "Geen standaardprinter gevonden"
+    except Exception:
+        return "Xerox (Standaard via CUPS)"
+
+@app.route('/')
+def index():
+    printer_name = get_default_printer()
+    return render_template_string(HTML_PAGE, default_printer=printer_name)
+
+@app.route('/upload', methods=['POST'])
+def upload_file():
+    if 'file' not in request.files:
+        return jsonify(success=False, message="Geen bestand ontvangen.")
+    
+    file = request.files['file']
+    if file.filename == '':
+        return jsonify(success=False, message="Geen bestand geselecteerd.")
+
+    # Server-side beveiliging: controleer de extensie nogmaals voor de veiligheid
+    allowed_extensions = {'pdf', 'txt', 'jpg', 'jpeg', 'png', 'gif'}
+    ext = file.filename.split('.')[-1].lower() if '.' in file.filename else ''
+    
+    if ext not in allowed_extensions:
+        return jsonify(success=False, message="Dit bestandstype wordt niet ondersteund door de printer backend.")
+
+    if file:
+        filepath = os.path.join(UPLOAD_FOLDER, file.filename)
+        file.save(filepath)
+        
+        try:
+            result = subprocess.run(['lp', filepath], capture_output=True, text=True, check=True)
+            os.remove(filepath)
+            return jsonify(success=True, message=f"Succesvol afgedrukt! (CUPS ID: {result.stdout.strip()})")
+        
+        except subprocess.CalledProcessError as e:
+            if os.path.exists(filepath):
+                os.remove(filepath)
+            return jsonify(success=False, message=f"CUPS Fout: {e.stderr}")
+
+if __name__ == '__main__':
+    app.run(host='0.0.0.0', port=5000, debug=True)
+

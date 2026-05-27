@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+ <meta charset="UTF-8">
+ <meta name="viewport" content="width=device-width, initial-scale=1.0">
+ <title>Raspberry Pi Xerox Print Server</title>
+ <style>
+ body { font-family: Arial, sans-serif; padding: 20px; background-color: #f4f4f9; }
+ .container { max-width: 600px; margin: auto; padding: 20px; border: 1px solid #ccc; border-radius: 8px; background: white; box-shadow: 0 2px 5px rgba(0,0,0,0.1); }
+ input[type="file"] { display: none; }
+ .file-upload-btn { display: block; text-align: center; background-color: #a0c4ff; color: white; padding: 12px 20px; border-radius: 5px; cursor: pointer; font-size: 16px; font-weight: bold; margin-bottom: 5px; }
+ .file-upload-btn.has-file { background-color: #e2e8f0; color: #4a5568; border: 1px solid #cbd5e1; }
+ .info-text { font-size: 13px; color: #555; font-style: italic; margin-top: 0; margin-bottom: 20px; }
+ 
+ /* Knoppen nu netjes onder elkaar via display: block */
+ .btn { display: block; color: white; padding: 12px 20px; border: none; border-radius: 5px; cursor: pointer; font-size: 16px; width: 100%; font-weight: bold; margin-bottom: 10px; box-sizing: border-box; }
+ .print-btn { background-color: #28a745; }
+ .print-btn:disabled { background-color: #cccccc; cursor: not-allowed; }
+ .convert-btn { background-color: #ff9f43; display: none; }
+ .log-btn { background-color: #4b5563; }
+ 
+ #status { margin-top: 15px; margin-bottom: 15px; padding: 15px; border: 1px solid #ccc; border-radius: 5px; background-color: #fafafa; font-weight: bold; line-height: 1.5; }
+ #logArea { margin-top: 15px; padding: 10px; background: #1e1e1e; color: #00ff00; font-family: monospace; font-size: 11px; border-radius: 5px; max-height: 200px; overflow-y: auto; display: none; white-space: pre-wrap; }
+ </style>
+</head>
+<body>
+ <div class="container">
+ <h1>Xerox Print Server</h1>
+ <p>Selecteer een document om direct af te drukken.</p>
+ <p class="info-text">Actieve CUPS printer: <strong>{{ default_printer }}</strong></p>
+ <p class="info-text">Verbonden vanaf: <strong style="color: #28a745;">{{ client_device }}</strong></p>
+ 
+ <label for="fileInput" id="uploadLabel" class="file-upload-btn">Bestand kiezen</label>
+ <input type="file" id="fileInput" accept=".pdf, .txt, .jpg, .jpeg, .png, .gif, .docx, .doc">
+ <p class="info-text">Toegestane types: .pdf, .docx, .doc, .txt, .jpg, .jpeg, .png, .gif</p>
+ 
+ <!-- 1. Eerst de status / conversie-knop / download-link -->
+ <div id="status">Wachtend op bestand...</div>
+ <button id="convertButton" class="btn convert-btn" onclick="handleConvert()">Maken naar PDF & Preview</button>
+ 
+ <!-- 2. Pas daarna de actie-knoppen -->
+ <button id="printButton" class="btn print-btn" onclick="handlePrint()" disabled>Nu Afdrukken via Pi</button>
+ <button class="btn log-btn" onclick="toggleLogs()">Toon / Verberg Print Log</button>
+ 
+ <div id="logArea">Logs worden geladen...</div>
+ </div>
+ <script>
+ const fileInput = document.getElementById('fileInput');
+ const printButton = document.getElementById('printButton');
+ const convertButton = document.getElementById('convertButton');
+ const uploadLabel = document.getElementById('uploadLabel');
+ const statusDiv = document.getElementById('status');
+ const logArea = document.getElementById('logArea');
+ let uploadedFile = null; let convertedFilename = null;
+ const allowedExtensions = ['pdf', 'txt', 'jpg', 'jpeg', 'png', 'gif', 'docx', 'doc'];
+ 
+ fileInput.addEventListener('change', function(event) {
+ if (event.target.files.length > 0) {
+ const file = event.target.files[0];
+ const extension = file.name.split('.').pop().toLowerCase();
+ if (allowedExtensions.includes(extension)) {
+ uploadedFile = file; convertedFilename = null;
+ statusDiv.innerHTML = "✅ Geselecteerd: " + file.name;
+ uploadLabel.classList.add('has-file'); uploadLabel.innerHTML = "Ander bestand kiezen";
+ if (['docx', 'doc'].includes(extension)) {
+ printButton.disabled = true; convertButton.style.display = "block";
+ statusDiv.innerHTML += "<br>⚠️ Klik eerst op 'Maken naar PDF & Preview'.";
+ } else { printButton.disabled = false; convertButton.style.display = "none"; }
+ } else { statusDiv.innerHTML = "❌ Ongeldig bestandstype."; resetForm(); }
+ } else { statusDiv.innerHTML = 'Wachtend op bestand...'; resetForm(); }
+ });
+ function resetForm() { printButton.disabled = true; convertButton.style.display = "none"; fileInput.value = ''; uploadedFile = null; convertedFilename = null; uploadLabel.classList.remove('has-file'); uploadLabel.innerHTML = "Bestand kiezen"; }
+ function handleConvert() {
+ if (!uploadedFile) return;
+ convertButton.disabled = true; statusDiv.innerHTML = "⏳ Word-document wordt omgezet naar PDF via LibreOffice...";
+ const formData = new FormData(); formData.append('file', uploadedFile);
+ fetch('/convert', { method: 'POST', body: formData }).then(r => r.json()).then(data => {
+ convertButton.disabled = false;
+ if (data.success) {
+ convertedFilename = data.pdf_filename; 
+ statusDiv.innerHTML = "🎉 Conversie gelukt! <br><br><a href='/preview/" + encodeURIComponent(convertedFilename) + "' target='_blank' style='display:inline-block; background-color:#a0c4ff; color:white; padding:8px 15px; border-radius:4px; text-decoration:none; font-weight:bold;'>📄 Bekijk / Download geconverteerde PDF</a><br><br>⚠️ Controleer het bestand en klik hieronder op 'Nu Afdrukken via Pi'.";
+ convertButton.style.display = "none"; printButton.disabled = false;
+ } else { statusDiv.innerHTML = "❌ Fout: " + data.message; }
+ }).catch(e => { statusDiv.innerHTML = "❌ Netwerkfout bij converteren."; convertButton.disabled = false; });
+ }
+ function handlePrint() {
+ if (!uploadedFile && !convertedFilename) return;
+ printButton.disabled = true; statusDiv.innerHTML = "⏳ Opdracht wordt verzonden naar de printer...";
+ const formData = new FormData();
+ if (convertedFilename) { formData.append('converted_filename', convertedFilename); } else { formData.append('file', uploadedFile); }
+ fetch('/upload', { method: 'POST', body: formData }).then(r => r.json()).then(data => {
+ if (data.success) { statusDiv.innerHTML = "🎉 " + data.message; } else { statusDiv.innerHTML = "❌ Fout: " + data.message; }
+ resetForm(); if (logArea.style.display === "block") loadLogs();
+ }).catch(e => { statusDiv.innerHTML = "❌ Netwerkfout."; printButton.disabled = false; });
+ }
+ function toggleLogs() { if (logArea.style.display === "block") { logArea.style.display = "none"; } else { logArea.style.display = "block"; loadLogs(); } }
+ function loadLogs() { fetch('/logs').then(r => r.text()).then(text => { logArea.textContent = text; logArea.scrollTop = logArea.scrollHeight; }); }
+ </script>
+</body>
+</html>
+
